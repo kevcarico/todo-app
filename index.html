@@ -1,0 +1,129 @@
+<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#f6f2e9"><meta name="apple-mobile-web-app-title" content="To Do"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="robots" content="noindex,nofollow">
+<link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icone-192.png"><link rel="apple-touch-icon" href="icone-180.png">
+<title>To Do</title>
+<style>
+:root{color-scheme:light}
+body{margin:0;background:#f6f2e9;color:#2b2925;font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+main{max-width:380px;margin:0 auto;padding:calc(56px + env(safe-area-inset-top,0px)) 22px 40px}
+h1{font-size:24px;font-weight:600;margin:0 0 8px}
+p{margin:0 0 6px;color:#6b665c}
+label{display:block;font-size:13px;color:#6b665c;margin:16px 0 6px}
+input{box-sizing:border-box;width:100%;font:inherit;font-size:16px;padding:11px 12px;border:0;border-radius:10px;background:#fffdf9;color:inherit;box-shadow:0 1px 3px rgba(60,50,30,.1)}
+button{margin-top:24px;width:100%;font:inherit;font-weight:600;padding:12px;border:0;border-radius:10px;background:#2f5d86;color:#fff;cursor:pointer}
+button:disabled{opacity:.6;cursor:default}
+#msg{margin-top:16px}
+#msg.err{color:#b3261e}
+</style></head><body>
+<main id="m" hidden>
+<h1>To Do</h1>
+<p id="intro">Relie cet appareil à ton dépôt pour ouvrir To Do.</p>
+<form id="f" hidden autocomplete="off">
+<label for="depot">Dépôt GitHub</label><input id="depot" placeholder="compte/depot" autocapitalize="off" spellcheck="false">
+<label for="cle">Clé d’accès GitHub</label><input id="cle" type="password" autocapitalize="off" spellcheck="false">
+<label for="mdp">Mot de passe de chiffrement</label><input id="mdp" type="password" autocomplete="current-password">
+<button id="go">Ouvrir</button>
+</form>
+<p id="msg" hidden></p>
+<button id="encore" type="button" hidden>Réessayer</button>
+</main>
+<script>
+// Page d'entrée publique de To Do : le code de l'application est publié chiffré (app.chiffre, AES-256-GCM).
+// Sa clé est rangée, chiffrée par le mot de passe, dans le dépôt privé des données (fichier cle-app) ;
+// une fois l'appareil relié, elle reste dans la base de l'appareil (meta cleApp) et To Do s'ouvre sans réseau.
+// Tout est dans une fonction : la page chargée ensuite à la place de celle-ci ne voit aucune variable d'ici.
+(async()=>{
+  const $=id=>document.getElementById(id),te=new TextEncoder(),td=new TextDecoder();
+  const E=(code,msg,status)=>Object.assign(new Error(msg||code),{code,status});
+  const rq=r=>new Promise((res,rej)=>{r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
+  const unb64=s=>{const b=atob(String(s).replace(/\s/g,"")),u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return u};
+  // fichier chiffré = 1 (format) + 12 octets d'IV + texte chiffré ; le chemin sert de données associées (même format que l'application)
+  const ouvrir=async(u,chemin,cle)=>{if(u[0]!==1)throw E("format");
+    return new Uint8Array(await crypto.subtle.decrypt({name:"AES-GCM",iv:u.subarray(1,13),additionalData:te.encode(chemin)},cle,u.subarray(13)))};
+  const msg=(t,err)=>{const m=$("msg");m.hidden=!t;m.textContent=t||"";m.className=err?"err":""};
+  const montrer=()=>{$("m").hidden=false};
+
+  // base de l'appareil : la même que celle de l'application (magasins docs et meta)
+  let idb;
+  try{idb=await new Promise((res,rej)=>{const r=indexedDB.open("todo");
+    r.onupgradeneeded=()=>{const d=r.result;if(!d.objectStoreNames.contains("docs"))d.createObjectStore("docs",{keyPath:"k"});if(!d.objectStoreNames.contains("meta"))d.createObjectStore("meta")};
+    r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);r.onblocked=()=>rej(E("bloque"))})}
+  catch(_){montrer();$("intro").hidden=true;msg("Ce navigateur refuse d’enregistrer des données (navigation privée ?) : ouvre To Do dans une fenêtre normale.",true);return}
+  const lire=k=>rq(idb.transaction("meta").objectStore("meta").get(k));
+  const ranger=o=>new Promise((res,rej)=>{const t=idb.transaction("meta","readwrite"),s=t.objectStore("meta");
+    for(const k in o)o[k]==null?s.delete(k):s.put(o[k],k);t.oncomplete=()=>res();t.onerror=()=>rej(t.error);t.onabort=()=>rej(t.error||E("abort"))});
+
+  async function gh(conf,chemin){
+    const base=(conf.api||"https://api.github.com").replace(/\/$/,"");
+    let r;
+    try{r=await fetch(chemin.startsWith("/")?base+chemin:base+"/repos/"+conf.repo+"/"+chemin,{cache:"no-cache",headers:{Accept:"application/vnd.github+json",Authorization:"Bearer "+conf.token}})}
+    catch(_){throw E("offline")}
+    if(!r.ok)throw E(r.status===401?"auth":r.status===403||r.status===404?"access":"http","HTTP "+r.status,r.status);
+    return r.json();
+  }
+  async function cleDuCode(conf,aes){
+    let f;try{f=await gh(conf,"contents/cle-app")}catch(e){if(e.status===404)throw E("pret");throw e}
+    // cle-app est rangé en texte (base64), d'où le double décodage
+    let o;try{o=JSON.parse(td.decode(await ouvrir(unb64(td.decode(unb64(f.content))),"cle-app",aes)))}catch(_){throw E("pass")}
+    return crypto.subtle.importKey("raw",unb64(o.cle),"AES-GCM",false,["decrypt"]);
+  }
+  async function lancer(cle){
+    let r;try{r=await fetch("app.chiffre")}catch(_){throw E("offline")}
+    if(!r.ok)throw E("site","HTTP "+r.status);
+    let html;try{html=td.decode(await ouvrir(new Uint8Array(await r.arrayBuffer()),"app",cle))}catch(_){throw E("cle")}
+    idb.close();
+    document.open();document.write(html);document.close();
+  }
+  const texte=e=>e.code==="offline"?"Pas de réseau. Une fois l’appareil relié, To Do s’ouvre aussi sans réseau.":
+    e.code==="auth"?"GitHub refuse cette clé d’accès.":
+    e.code==="access"?"Dépôt introuvable avec cette clé : vérifie son nom et les droits de la clé.":
+    e.code==="pass"?"Mot de passe incorrect pour ce dépôt.":
+    e.code==="pret"?"Ce dépôt n’est pas encore prêt pour To Do.":
+    e.code==="cle"?"La page publiée ne correspond pas à ce dépôt.":
+    e.code==="form"?e.message:"Ouverture impossible ("+e.message+").";
+  const reessayer=()=>{$("encore").hidden=false;$("encore").onclick=()=>location.reload()};
+
+  // 1. appareil déjà relié : on ouvre tout de suite (sans réseau si le service worker a gardé app.chiffre)
+  const [cleApp,conf,keys]=await Promise.all([lire("cleApp"),lire("conf"),lire("keys")]).catch(()=>[]);
+  if(cleApp){
+    try{await lancer(cleApp);return}
+    catch(e){if(e.code!=="cle"){montrer();$("intro").hidden=true;msg(texte(e),true);reessayer();return}}
+  }
+  // 2. clé du code absente ou périmée mais appareil connecté : on la reprend dans le dépôt
+  if(conf&&keys){
+    try{const k=await cleDuCode(conf,keys.aes);await ranger({cleApp:k});await lancer(k);return}
+    catch(e){if(["offline","site","cle"].includes(e.code)){montrer();$("intro").hidden=true;msg(texte(e),true);reessayer();return}}
+  }
+  // 3. première ouverture : dépôt, clé d'accès, mot de passe
+  montrer();$("f").hidden=false;$("depot").focus();
+  $("f").onsubmit=async ev=>{
+    ev.preventDefault();const b=$("go");b.disabled=true;msg("Ouverture…");
+    try{
+      const repo=$("depot").value.trim().replace(/^https?:\/\/github\.com\//,"").replace(/\.git$/,"").replace(/\/+$/,"");
+      const token=$("cle").value.trim(),pass=$("mdp").value;
+      if(!/^[\w.-]+\/[\w.-]+$/.test(repo))throw E("form","Écris le dépôt sous la forme « compte/depot ».");
+      if(!token)throw E("form","Colle la clé d’accès GitHub.");
+      if(!pass)throw E("form","Écris le mot de passe de chiffrement.");
+      let api="";try{api=localStorage.getItem("todo-api")||""}catch(_){}
+      const c={repo,token,api,branch:"main"};
+      c.branch=(await gh(c,"/repos/"+repo)).default_branch||"main";
+      let cfg;try{cfg=await gh(c,"contents/config.json")}catch(e){if(e.status===404)throw E("pret");throw e}
+      cfg=JSON.parse(td.decode(unb64(cfg.content)));
+      // même dérivation que l'application : PBKDF2-SHA256 → clé AES-GCM (données) + clé HMAC (noms des fichiers)
+      const base=await crypto.subtle.importKey("raw",te.encode(pass.normalize("NFC")),"PBKDF2",false,["deriveBits"]);
+      const bits=new Uint8Array(await crypto.subtle.deriveBits({name:"PBKDF2",hash:"SHA-256",salt:unb64(cfg.sel),iterations:cfg.iter},base,512));
+      const k={aes:await crypto.subtle.importKey("raw",bits.slice(0,32),"AES-GCM",false,["encrypt","decrypt"]),
+        mac:await crypto.subtle.importKey("raw",bits.slice(32),{name:"HMAC",hash:"SHA-256"},false,["sign"])};
+      bits.fill(0);
+      let ok=false;try{ok=JSON.parse(td.decode(await ouvrir(unb64(cfg.verif),"config",k.aes))).ok==="To Do"}catch(_){}
+      if(!ok)throw E("pass");
+      const cle=await cleDuCode(c,k.aes);
+      // rekey : l'application recalculera les noms de fichiers avec ces clés à son ouverture
+      await ranger({conf:c,keys:k,cleApp:cle,head:null,tree:null,rekey:1});
+      await lancer(cle);
+    }catch(e){msg(texte(e),true);b.disabled=false}
+  };
+})();
+</script>
+</body></html>
