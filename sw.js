@@ -2,7 +2,7 @@
 // La page d'entrée, le code chiffré (app.chiffre) et les icônes sont gardés par version (VERSION est remplacé à la mise en
 // ligne par une empreinte des fichiers) : une nouvelle version publiée s'installe en arrière-plan et s'applique au retour sur la page.
 // Les polices Google sont gardées au premier passage. L'API GitHub (synchro) n'est jamais interceptée.
-const VERSION="db8b089fb2f2",CACHE="todo-"+VERSION;
+const VERSION="e9de4194db17",CACHE="todo-"+VERSION;
 const SHELL=["./","app.chiffre","manifest.webmanifest","icone-180.png","icone-192.png","icone-512.png"];
 
 self.addEventListener("install",e=>{
